@@ -46,7 +46,10 @@ arrows browse history; `exit` closes the current shell session and the next
 input reopens it. `disconnect` forces a USB detach/reattach cycle, after which
 the welcome banner and `stm32> ` prompt are emitted again.
 
-The current firmware version is `0.0.3`; the `status` command reports it.
+The current firmware version is `0.0.4`; the `status` command reports it.
+
+Pushing a `v*` version tag runs the GitHub Actions firmware build and publishes
+the ELF, Intel HEX, and raw binary files to the GitHub Releases page.
 
 `rtos` reports the current and minimum-ever FreeRTOS heap, task count, task
 state, priority, and minimum remaining task stack in words. `rtos status` and
