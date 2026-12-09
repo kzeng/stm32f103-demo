@@ -19,6 +19,9 @@
 #define SHELL_LINE_SIZE 128U
 #define SHELL_HISTORY_COUNT 8U
 #define SHELL_RTOS_TASK_LIMIT 8U
+#define SHELL_FLASH_BASE_ADDRESS 0x08000000UL
+#define SHELL_FLASH_PAGE_SIZE 1024UL
+#define SHELL_FLASH_PAGE_COUNT 64UL
 
 typedef struct {
   const char *name;
@@ -60,7 +63,7 @@ static const ShellPin *find_pin(const char *name)
   return NULL;
 }
 
-static void shell_write_bytes(const uint8_t *data, size_t length)
+static uint8_t shell_write_bytes(const uint8_t *data, size_t length)
 {
   while (length > 0U) {
     uint16_t chunk = (length > APP_TX_DATA_SIZE) ? APP_TX_DATA_SIZE : (uint16_t)length;
@@ -72,7 +75,7 @@ static void shell_write_bytes(const uint8_t *data, size_t length)
         break;
       }
       if (status != USBD_BUSY || osKernelGetTickCount() - start > 200U) {
-        return;
+        return 0U;
       }
       osDelay(1);
     }
@@ -80,6 +83,7 @@ static void shell_write_bytes(const uint8_t *data, size_t length)
     data += chunk;
     length -= chunk;
   }
+  return 1U;
 }
 
 static void shell_write(const char *text)
@@ -223,10 +227,10 @@ static void apply_pin_config(const ShellPin *pin)
 
 static int parse_mode(const char *mode)
 {
-  if (strcasecmp(mode, "input") == 0) return 0;
-  if (strcasecmp(mode, "output") == 0) return 1;
-  if (strcasecmp(mode, "pullup") == 0) return 2;
-  if (strcasecmp(mode, "pulldown") == 0) return 3;
+  if (strcasecmp(mode, "in") == 0) return 0;
+  if (strcasecmp(mode, "out") == 0) return 1;
+  if (strcasecmp(mode, "pu") == 0) return 2;
+  if (strcasecmp(mode, "pd") == 0) return 3;
   return -1;
 }
 
@@ -237,10 +241,11 @@ static void command_help(void)
   shell_write("  status\r\n");
   shell_write("  rtos [status|tasks]\r\n");
   shell_write("  led on|off|blink|toggle|status\r\n");
-  shell_write("  gpio mode <PA0|PA1|PA2|PB0|PB1|PC13> <input|output|pullup|pulldown>\r\n");
+  shell_write("  gpio mode <PA0|PA1|PA2|PB0|PB1|PC13> <in|out|pu|pd>\r\n");
   shell_write("  gpio write <pin> <0|1>\r\n");
   shell_write("  gpio read <pin>\r\n");
   shell_write("  adc read <PA0|PA1|PA2|PB0|PB1>\r\n");
+  shell_write("  flash read <page 0-63>\r\n");
   shell_write("  config save|load|reset\r\n");
   shell_write("  disconnect  USB detach and re-enumerate\r\n");
   shell_write("  exit        close shell session\r\n");
@@ -311,7 +316,7 @@ static void command_gpio(char **argv, int argc)
 
   if (pin->port == LED_GPIO_Port && pin->pin == LED_Pin &&
       strcasecmp(argv[1], "mode") == 0 && argc >= 4 &&
-      strcasecmp(argv[3], "output") != 0) {
+      strcasecmp(argv[3], "out") != 0) {
     shell_write("ERR: PC13 is reserved for LED; use led on|off|blink|toggle\r\n");
     return;
   }
@@ -444,6 +449,96 @@ static void command_config(const char *action)
   }
 }
 
+static void command_flash(char **argv, int argc)
+{
+  uint32_t page = 0U;
+  uint32_t address;
+  const volatile uint8_t *data;
+  char output[96];
+  int output_length;
+
+  if (argc != 3 || strcasecmp(argv[1], "read") != 0 || argv[2][0] == '\0') {
+    shell_write("ERR: flash read <page 0-63>\r\n");
+    return;
+  }
+
+  for (const char *arg = argv[2]; *arg != '\0'; ++arg) {
+    if (*arg < '0' || *arg > '9') {
+      shell_write("ERR: page must be an integer from 0 to 63\r\n");
+      return;
+    }
+    page = page * 10U + (uint32_t)(*arg - '0');
+    if (page >= SHELL_FLASH_PAGE_COUNT) {
+      shell_write("ERR: page must be an integer from 0 to 63\r\n");
+      return;
+    }
+  }
+
+  address = SHELL_FLASH_BASE_ADDRESS + page * SHELL_FLASH_PAGE_SIZE;
+  data = (const volatile uint8_t *)address;
+  if (page == SHELL_FLASH_PAGE_COUNT - 1U) {
+    output_length = snprintf(output, sizeof(output),
+                             "FLASH page %02lu (CONFIG RESERVED)  address 0x%08lX-0x%08lX  size 1024 bytes\r\n",
+                             (unsigned long)page, (unsigned long)address,
+                             (unsigned long)(address + SHELL_FLASH_PAGE_SIZE - 1U));
+  } else {
+    output_length = snprintf(output, sizeof(output),
+                             "FLASH page %02lu  address 0x%08lX-0x%08lX  size 1024 bytes\r\n",
+                             (unsigned long)page, (unsigned long)address,
+                             (unsigned long)(address + SHELL_FLASH_PAGE_SIZE - 1U));
+  }
+  if (output_length < 0 || (size_t)output_length >= sizeof(output) ||
+      shell_write_bytes((const uint8_t *)output, (size_t)output_length) == 0U) {
+    shell_write("ERR: flash output interrupted\r\n");
+    return;
+  }
+
+  for (uint32_t offset = 0U; offset < SHELL_FLASH_PAGE_SIZE; offset += 16U) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t length = 0U;
+    int address_length = snprintf(output, sizeof(output), "%08lX: ",
+                                  (unsigned long)(address + offset));
+    if (address_length < 0 || (size_t)address_length >= sizeof(output)) {
+      shell_write("ERR: flash output formatting failed\r\n");
+      return;
+    }
+    length = (size_t)address_length;
+
+    for (uint32_t i = 0U; i < 16U; ++i) {
+      uint8_t value = data[offset + i];
+      output[length++] = hex[value >> 4];
+      output[length++] = hex[value & 0x0FU];
+      if (i < 15U) {
+        output[length++] = ' ';
+        if ((i & 3U) == 3U) output[length++] = ' ';
+      }
+    }
+
+    output[length++] = ' ';
+    output[length++] = '|';
+    for (uint32_t i = 0U; i < 16U; ++i) {
+      uint8_t value = data[offset + i];
+      output[length++] = (value >= 0x20U && value <= 0x7EU) ? (char)value : '.';
+    }
+    output[length++] = '|';
+    output[length++] = '\r';
+    output[length++] = '\n';
+
+    if (shell_write_bytes((const uint8_t *)output, length) == 0U) {
+      shell_write("ERR: flash output interrupted\r\n");
+      return;
+    }
+  }
+
+  output_length = snprintf(output, sizeof(output),
+                           "END page %02lu, 1024 bytes\r\n",
+                           (unsigned long)page);
+  if (output_length < 0 || (size_t)output_length >= sizeof(output) ||
+      shell_write_bytes((const uint8_t *)output, (size_t)output_length) == 0U) {
+    shell_write("ERR: flash output interrupted\r\n");
+  }
+}
+
 static uint8_t execute_line(char *line)
 {
   char *argv[5] = {0};
@@ -465,6 +560,7 @@ static uint8_t execute_line(char *line)
   else if (strcasecmp(argv[0], "led") == 0 && argc >= 2) command_led(argv[1]);
   else if (strcasecmp(argv[0], "gpio") == 0) command_gpio(argv, argc);
   else if (strcasecmp(argv[0], "adc") == 0 && argc >= 3 && strcasecmp(argv[1], "read") == 0) command_adc(argv[2]);
+  else if (strcasecmp(argv[0], "flash") == 0) command_flash(argv, argc);
   else if (strcasecmp(argv[0], "config") == 0 && argc >= 2) command_config(argv[1]);
   else if (strcasecmp(argv[0], "disconnect") == 0) {
     shell_write("OK: USB disconnecting; reconnecting shortly\r\n");

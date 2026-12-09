@@ -26,11 +26,12 @@ rtos
 led on
 led off
 led blink
-gpio mode PA1 input
+gpio mode PA1 in
 gpio read PA1
 adc read PA0
-gpio mode PB0 output
+gpio mode PB0 out
 gpio write PB0 1
+flash read 0
 config save
 config load
 config reset
@@ -40,6 +41,17 @@ exit
 
 `config save` also persists the LED mode selected by `led on`, `led off`, or
 `led blink`. The saved mode is restored after reset or power cycling.
+
+`flash read <page>` prints one 1 KiB Flash page as 16-byte hex/ASCII rows;
+valid page numbers are 0 through 63. Page 63 is marked as the persistent
+configuration page. The command is read-only.
+
+```text
+FLASH page 00  address 0x08000000-0x080003FF  size 1024 bytes
+08000000: 00 50 00 20  35 12 00 08  61 62 63 FF  00 01 02 03 |.P. 5...abc.....|
+...
+END page 00, 1024 bytes
+```
 
 The shell keeps the last eight non-empty commands. ANSI terminal Up/Down
 arrows browse history; `exit` closes the current shell session and the next

@@ -50,7 +50,7 @@ STM32F103C8T6 没有内部 DAC 外设。本阶段明确不支持 DAC，也不实
 建议命令形式：
 
 ```text
-gpio mode PA0 input|output|pullup|pulldown
+gpio mode PA0 in|out|pu|pd
 gpio write PA0 0|1
 gpio read PA0
 ```
@@ -103,6 +103,16 @@ config save
 config load
 config reset
 ```
+
+只读诊断命令：
+
+```text
+flash read <page 0-63>
+```
+
+- 每次读取一个 1 KiB Flash 页，按地址、16 字节十六进制值和 ASCII 栏输出，便于在 CDC 终端查看。
+- 页号必须限制在 0–63；命令只读，不执行 Flash 解锁、擦除或编程。
+- 第 63 页（`0x0800FC00`–`0x0800FFFF`）为持久化配置保留页，输出标题应明确标注。
 
 - 保存 GPIO 模式、输出状态以及后续纳入配置模型的参数。
 - 使用独立 Flash 配置区域，不得覆盖程序代码区域。
